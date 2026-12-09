@@ -62,6 +62,13 @@ share, or open a competition's figures. A score only shows once the gate has rea
 Grey is where a do-nothing idea lands by chance. Four ideas cleared the bar, and luck predicts about four.
 `bun run lb aa` and `bun run lb draws` measure the same thing on your own runs, before you trust a result.
 
+## Did the public board mean anything?
+
+When this competition's private board was revealed, 1 of the public top 10 stayed in the private top 10, and
+our own 14/58 public draw scored 8/58. `bun run lb shakeup` forecast that from the public board alone, before the
+reveal; `bun run lb finals` picks final submissions by mean over draws instead of by the luckiest one.
+[The post-mortem](competitions/gemma4-swe-agent/docs/postmortem-private-board.md) has the numbers.
+
 ## Same bytes, different scores
 
 ![Public score per upload: red arcs join identical bytes uploaded twice](docs/img/score-timeline.svg)

@@ -10,6 +10,8 @@
 //   bun src/cli/leaderboard.ts draws    --sd 1.5 --bar 1 [--alpha 0.05] [--effect 2]
 //   bun src/cli/leaderboard.ts aa       --scores 5,4,6,5,3,5,6,4 [--base 4 --idea 3 --bar 1]
 //   bun src/cli/leaderboard.ts quant    --score 0.1724 --tasks 58 [--decimals 4] [--mode floor|round]
+//   bun src/cli/leaderboard.ts finals   --configs "base:14,10,9;edit:11,12,10,12" [--pick 2] [--sd 1.6]
+//   bun src/cli/leaderboard.ts shakeup  --field 14x22,13x162,12x805,11x1359 --tasks 58 --private-tasks 62 [--top 10]
 //
 // Every subcommand prints plain text; add --json for a machine-readable object.
 import { noiseFloor, twoProportionTest, headToHeadBinomial, perDrawSdFromPairedRescores, scaledSumOfSquares, mcNemarExact, MCNEMAR_MAX_DISCORDANT, heterogeneousCountSd } from "../noise-floor/noise-floor";
@@ -20,6 +22,8 @@ const choose = (n: number, k: number) => { let c = 1; for (let i = 1; i <= k; i+
 import { inferKRange, type QuantMode } from "../score-quant/score-quantisation";
 import { chiSquareQuantile } from "../stats/chi-square";
 import { drawsNeeded, falsePassRate as tieFalsePass, passRate } from "../stats/draws-needed";
+import { rankFinals, parseConfigs } from "../noise-floor/finals";
+import { simulateShakeup, parseField } from "../noise-floor/shakeup";
 
 const USAGE = `usage: bun src/cli/leaderboard.ts <command> [options] [--json]
 
@@ -42,6 +46,13 @@ commands:
            [--direction higher|lower]    lower for a lower-is-better metric (RMSE, loss)
   quant    --score X --tasks N           which solved-task counts a displayed (rounded) score can mean
            [--decimals 2] [--mode floor|round]
+  finals   --configs "a:s1,s2;b:s1"      which configs to pick as finals: ranked by mean over their scored draws, with
+           [--pick 2] [--sd S]           the chance each is truly best (per-draw SD pooled from configs with 2+ draws,
+                                         or --sd); flags when the best single draw is not the best mean.
+                                         Scores are higher-is-better: negate a loss
+  shakeup  --field c1xT1,c2xT2,...       how much of the public top K should survive onto the private board if scores
+           --tasks N --private-tasks M   are noise around each team's true rate (field = public solved counts, COUNTxTEAMS)
+           [--top 10] [--sims 100]
 `;
 
 export class UsageError extends Error {}
@@ -93,6 +104,7 @@ const pct = (x: number) => `${(100 * x).toFixed(1)}%`;
 const OPTIONS: Record<string, string[]> = {
   noise: ["tasks", "rate", "rates"], compare: ["tasks", "a", "b"], paired: ["a-only", "b-only"], rescore: ["diffs"],
   draws: ["sd", "bar", "alpha", "effect", "scale"], aa: ["scores", "base", "idea", "bar", "direction"], quant: ["score", "tasks", "decimals", "mode"],
+  finals: ["configs", "pick", "sd", "sims"], shakeup: ["field", "tasks", "private-tasks", "top", "sims"],
 };
 
 export function run(argv: string[]): { text: string; data: Record<string, unknown> } {
@@ -262,6 +274,52 @@ export function run(argv: string[]): { text: string; data: Record<string, unknow
         text: [
           `score ${score} on ${n} tasks, ${mode}ed to ${dec} decimals: solved count ${r1 ? show(r1) : "none (check --tasks, --decimals or --mode)"}`,
           `under ${mode === "floor" ? "round" : "floor"}ing instead: ${show(r2)}`,
+        ].join("\n"),
+      };
+    }
+    case "finals": {
+      const pick = int(opt, "pick", 2), sims = int(opt, "sims", 20000);
+      if (pick < 1) throw new UsageError("--pick must be at least 1");
+      if (sims < 1000 || sims > 1_000_000) throw new UsageError("--sims must be in [1000, 1000000]");
+      const s = opt.get("configs");
+      if (!s) throw new UsageError("missing --configs");
+      let r;
+      try { r = rankFinals(parseConfigs(s), { pick, sims, ...(opt.has("sd") ? { sd: num(opt, "sd") } : {}) }); }
+      catch (e) { if (e instanceof RangeError) throw new UsageError(`finals: ${e.message}`); throw e; }
+      const w = Math.max(...r.rows.map((x) => x.name.length), 6);
+      const lines = r.rows.map((x) => `  ${x.name.padEnd(w)}  ${String(x.draws).padStart(3)} draws  mean ${x.mean.toFixed(2).padStart(6)} (SE ${x.se.toFixed(2)}, shrunk ${x.shrunkMean.toFixed(2)})  best draw ${String(x.bestDraw).padStart(5)}  P(best) ${pct(x.pBest).padStart(6)}  P(top ${pick}) ${pct(x.pTopPick).padStart(6)}`);
+      const bd = r.rows.find((x) => x.name === r.bestDrawConfig)!, firstPick = r.rows[0]!;
+      const flag = r.picks.includes(r.bestDrawConfig) ? [] : [`the config with the best single draw (${r.bestDrawConfig}) is NOT among the picks: P(best) ${pct(bd.pBest)} against ${pct(firstPick.pBest)} for ${firstPick.name}`];
+      const thin = r.rows.filter((x) => x.draws === 1).map((x) => x.name);
+      return {
+        data: { ...r },
+        text: [`per-draw SD ${r.sd.toFixed(2)} (${r.sdSource === "pooled" ? `pooled, df ${r.pooledDf}` : "given"}); configs ranked by mean shrunk toward the grand mean:`, ...lines,
+          `real spread between configs: SD ${r.tau.toFixed(2)}${r.tau === 0 ? " (none above the noise: the picks below are the firmest configs, not better ones)" : ""}`, `=> pick: ${r.picks.join(", ")}`, ...flag,
+          ...(thin.length ? [`one draw only: ${thin.length > 5 ? `${thin.length} configs` : thin.join(", ")}; a second draw narrows a config SE by about 30%`] : []),
+          `P(best) draws each true mean around its shrunk mean (empirical Bayes) and treats the SD and the spread as known, so with few draws it is overconfident; it says how settled the order is, not that a private board will agree`].join("\n"),
+      };
+    }
+    case "shakeup": {
+      const n = int(opt, "tasks"), m = int(opt, "private-tasks"), top = int(opt, "top", 10), sims = int(opt, "sims", 100);
+      if (top < 1) throw new UsageError("--top must be at least 1");
+      if (sims < 10 || sims > 10_000) throw new UsageError("--sims must be in [10, 10000]");
+      const s = opt.get("field");
+      if (!s) throw new UsageError("missing --field");
+      let r;
+      try {
+        const field = parseField(s);
+        // per simulation: a beta and a binomial per team, plus two sorts of the field
+        if (field.length * sims * (n + m + 2 * Math.log2(field.length + 1)) > 2e9) throw new UsageError("--field x --sims x tasks is too large: lower --sims");
+        r = simulateShakeup(field, { tasksPublic: n, tasksPrivate: m, top, sims });
+      } catch (e) { if (e instanceof RangeError) throw new UsageError(`shakeup: ${e.message}`); throw e; }
+      const f = r.fit;
+      return {
+        data: { ...r },
+        text: [
+          `${f.teams} teams, mean public rate ${pct(f.mean)}; real differences between teams, rho ${f.rho.toFixed(3)}${f.rho <= 0 ? " (none: the spread is all noise)" : f.rho >= 0.999 ? " (above what a beta-binomial can fit: simulated at 0.999)" : `: ${pct(f.realShare)} of the spread of one team's count`}`,
+          `of the public top ${r.top}, still in the private top ${r.top}: mean ${r.retained.mean.toFixed(1)}, median ${r.retained.median} (90%: ${r.retained.p05}-${r.retained.p95})`,
+          `median private rank of the public top ${r.top}: top ${pct(r.medianPrivateRankShare.median)} of the field (90%: ${pct(r.medianPrivateRankShare.p05)}-${pct(r.medianPrivateRankShare.p95)})`,
+          `noise only: a public split that differs from the private one, or overfitting the public tasks, shakes up more; the fit is taken as known, so the bands are narrow for a small field`,
         ].join("\n"),
       };
     }

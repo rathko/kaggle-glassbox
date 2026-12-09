@@ -24,7 +24,7 @@ Stack: TypeScript + [Bun](https://bun.sh) (1.3 or later). No Python, no npm/npx.
 bun install
 bun run demo        # the agent path (capture, close the run, replay, sealed read, noise) on a mock Chat Completions agent, no GPU or key
 bun test            # unit and integration tests, offline
-bun run lb help     # the leaderboard noise CLI: noise, compare, paired, rescore, draws, aa, quant
+bun run lb help     # the leaderboard noise CLI: noise, compare, paired, rescore, draws, aa, quant, finals, shakeup
 bun run dashboard   # http://127.0.0.1:8180: the sample runs, step drill-downs, run comparison, the paper figures
 ```
 
@@ -65,6 +65,8 @@ bun run lb draws   --sd 1.5 --bar 1                # runs per arm before a no-ef
 bun run lb aa      --scores 5,4,6,5,3,5,6,4,5,7 --base 4 --idea 3 --bar 1   # how often the built-in gate promotes an unchanged agent
 bun run lb quant   --score 0.1724 --tasks 58 --decimals 4   # which solved counts a shown score can mean
 bun run lb draws   --sd 0.004 --bar 0.005 --scale continuous   # the same sizing for a continuous score (AUC, RMSE)
+bun run lb finals  --configs "base:10,14;edit:11,12,11;slim:12"   # which configs to pick as finals: shrunk mean over draws, P(best)
+bun run lb shakeup --field 14x21,13x156,12x793,11x1439 --tasks 58 --private-tasks 58   # how much of the public top survives a private split
 ```
 
 ## Using it on your own competition
@@ -100,6 +102,8 @@ step 4, but still close the run (step 3) with `--artifact-only`, and read the pl
 | `lb noise`, `compare`, `paired`, `quant` | yes | no |
 | `lb rescore`, `aa` | yes | yes, with per-run scores; `aa --direction lower` for a lower-is-better metric (RMSE, loss) |
 | `lb draws` | yes | with `--scale continuous` |
+| `lb finals` | yes | yes: higher-is-better scores in their own units (negate a loss), `--sd` in the same units |
+| `lb shakeup` | yes | no |
 | frontier analysis | coding agents only | no |
 
 1. **Capture every model exchange, from the first run.** Point your harness at `src/capture/wire-tap.ts`

@@ -154,3 +154,28 @@ test("lb aa: a gate decided by rounding is a usage error, not a verdict", () => 
   const { run, UsageError } = require("./leaderboard");
   expect(() => run(["aa", "--scores", "0,0,0,0,1e15,1e15,1e15", "--base", "4", "--idea", "3", "--bar", "0.001"])).toThrow(UsageError);
 });
+
+test("finals: ranks by shrunk mean, pools the SD, and flags a lucky best draw", () => {
+  const d = j("finals --configs a:12,13,12,13;b:12,12,13,12;c:8,15,8 --pick 2");
+  expect(d.sdSource).toBe("pooled");
+  expect(d.picks).not.toContain("c");
+  expect(d.bestDrawConfig).toBe("c");
+  expect(run(["finals", "--configs", "a:12,13,12,13;b:12,12,13,12;c:8,15,8"]).text).toMatch(/is NOT among the picks: P\(best\) [\d.]+% against [\d.]+% for a/);
+});
+
+test("finals: refuses one draw per config without --sd, and accepts it with one", () => {
+  expect(() => run(["finals", "--configs", "a:10;b:12"])).toThrow(UsageError);
+  expect(j("finals --configs a:10;b:12 --sd 1.6").sdSource).toBe("given");
+  expect(() => run(["finals", "--configs", "a:10,11", "--pick", "0"])).toThrow(UsageError);
+  expect(() => run(["finals", "--configs", "a:10,11", "--tasks", "58"])).toThrow(/does not take --tasks/);
+});
+
+test("shakeup: noise-only field keeps almost none of its top; bad input is a usage error", () => {
+  const d = j("shakeup --field 12x50,11x150,10x300,9x300,8x150,7x50 --tasks 58 --private-tasks 58 --top 10 --sims 30");
+  expect(d.fit.teams).toBe(1000);
+  expect(d.retained.median).toBeLessThanOrEqual(2);
+  expect(run(["shakeup", "--field", "12x50,11x150,10x300,9x300,8x150,7x50", "--tasks", "58", "--private-tasks", "58", "--sims", "10"]).text).toMatch(/still in the private top 10: mean [\d.]+, median \d+/);
+  expect(() => run(["shakeup", "--field", "1x600000,2x600000", "--tasks", "58", "--private-tasks", "58"])).toThrow(/more than/);
+  expect(() => run(["shakeup", "--field", "70x3,5x9", "--tasks", "58", "--private-tasks", "58"])).toThrow(UsageError);
+  expect(() => run(["shakeup", "--field", "5x9", "--tasks", "58"])).toThrow(/private-tasks/);
+});
